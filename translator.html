@@ -40,6 +40,13 @@
             0% { transform: rotate(0deg); }
             100% { transform: rotate(360deg); }
         }
+        .sentiment-badge {
+            padding: 0.25rem 0.75rem;
+            border-radius: 9999px;
+            font-weight: 600;
+            font-size: 0.75rem;
+            line-height: 1rem;
+        }
     </style>
 </head>
 <body class="flex items-center justify-center min-h-screen p-4 bg-gray-100">
@@ -115,6 +122,7 @@
                     The speaker's words will appear here...
                 </div>
             </div>
+            
             <div>
                 <div class="flex items-center justify-between mb-1">
                     <h3 class="text-lg font-semibold text-gray-900">Translated Subtitles</h3>
@@ -127,6 +135,36 @@
                 </div>
                 <div id="translation" class="p-4 bg-indigo-100 text-indigo-900 font-medium rounded-xl min-h-[6rem] text-area text-sm">
                     Translated text will be displayed here...
+                </div>
+            </div>
+
+            <!-- New Section for Verification Features -->
+            <div id="verification-section" class="mt-4 pt-4 border-t border-gray-200 space-y-4 hidden">
+                <!-- Reverse Translation Section -->
+                <div>
+                    <div class="flex items-center justify-between mb-1">
+                        <h4 class="text-md font-semibold text-gray-800">Reverse Translation <span id="reverse-loader" class="loader ml-2 hidden"></span></h4>
+                    </div>
+                    <div id="reverse-translation" class="p-4 bg-gray-200 text-gray-700 rounded-xl min-h-[4rem] text-area text-sm font-light">
+                        Verification text will appear here...
+                    </div>
+                </div>
+
+                <!-- Sentiment Analysis Section -->
+                <div>
+                    <div class="flex items-center justify-between mb-1">
+                        <h4 class="text-md font-semibold text-gray-800">Sentiment Analysis <span id="sentiment-loader" class="loader ml-2 hidden"></span></h4>
+                    </div>
+                    <div id="sentiment-analysis" class="p-4 bg-gray-200 text-gray-700 rounded-xl text-sm font-light flex flex-col space-y-2">
+                        <div class="flex items-center">
+                            <span class="font-medium mr-2">Speaker's Text:</span>
+                            <span id="original-sentiment" class="sentiment-badge bg-gray-300 text-gray-800">...</span>
+                        </div>
+                        <div class="flex items-center">
+                            <span class="font-medium mr-2">Translated Text:</span>
+                            <span id="translated-sentiment" class="sentiment-badge bg-gray-300 text-gray-800">...</span>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>
@@ -145,6 +183,14 @@
             const transcriptDiv = document.getElementById('transcript');
             const translationDiv = document.getElementById('translation');
             const loadingSpinner = document.getElementById('loading-spinner');
+            
+            // New UI elements
+            const verificationSection = document.getElementById('verification-section');
+            const reverseTranslationDiv = document.getElementById('reverse-translation');
+            const originalSentimentBadge = document.getElementById('original-sentiment');
+            const translatedSentimentBadge = document.getElementById('translated-sentiment');
+            const reverseLoader = document.getElementById('reverse-loader');
+            const sentimentLoader = document.getElementById('sentiment-loader');
 
             let recognition = null;
             let isRecognizing = false;
@@ -185,49 +231,75 @@
                 { code: 'zh-CN', name: 'Chinese (Mandarin, China)' }
             ].sort((a, b) => a.name.localeCompare(b.name));
 
-            // This function now uses the Gemini API for actual translation
-            async function translateText(text, targetLang) {
-                // IMPORTANT: Replace this placeholder with your actual Gemini API key.
-                // You can get a key from https://aistudio.google.com/
-                const apiKey = "AIzaSyCPi_d0HwDFTXTGpkRMJRGMQdwh2qPyMHA"; 
-
-                if (!apiKey) {
-                    showMessage("Error: Please provide a Gemini API key to enable translation.", 'error');
-                    return "Error: Please provide a Gemini API key in the code to enable translation.";
-                }
-
-                const chatHistory = [];
-                const prompt = `Translate the following text into the language with the code '${targetLang}'. Only return the translated text without any extra conversation or formatting. Text to translate: "${text}"`;
-                chatHistory.push({ role: "user", parts: [{ text: prompt }] });
-                const payload = {
-                    contents: chatHistory,
-                };
-                
+            // Function to call the Gemini API with exponential backoff
+            async function callGeminiApi(prompt) {
+                const apiKey = "AIzaSyCPi_d0HwDFTXTGpkRMJRGMQdwh2qPyMHA"; // Canvas will provide this key.
                 const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=${apiKey}`;
-                
-                try {
-                    const response = await fetch(apiUrl, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(payload)
-                    });
-                    
-                    const result = await response.json();
-                    
-                    if (result.candidates && result.candidates.length > 0 &&
-                        result.candidates[0].content && result.candidates[0].content.parts &&
-                        result.candidates[0].content.parts.length > 0) {
-                        return result.candidates[0].content.parts[0].text;
-                    } else {
-                        console.error('API response structure is unexpected or content is missing', result);
-                        return `Error: Translation failed. The API response was not in the expected format.`;
+                let attempts = 0;
+                const maxAttempts = 5;
+                const baseDelay = 1000;
+
+                while (attempts < maxAttempts) {
+                    try {
+                        const payload = {
+                            contents: [{
+                                role: "user",
+                                parts: [{ text: prompt }]
+                            }]
+                        };
+
+                        const response = await fetch(apiUrl, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify(payload)
+                        });
+
+                        const result = await response.json();
+                        
+                        if (response.status === 429) { // Too many requests
+                            const delay = baseDelay * Math.pow(2, attempts);
+                            console.warn(`API rate limit exceeded. Retrying in ${delay}ms...`);
+                            await new Promise(resolve => setTimeout(resolve, delay));
+                            attempts++;
+                            continue;
+                        }
+
+                        if (result.candidates && result.candidates.length > 0 &&
+                            result.candidates[0].content && result.candidates[0].content.parts &&
+                            result.candidates[0].content.parts.length > 0) {
+                            return result.candidates[0].content.parts[0].text;
+                        } else {
+                            console.error('API response structure is unexpected or content is missing', result);
+                            return `Error: API response failed.`;
+                        }
+                    } catch (error) {
+                        console.error('Error calling Gemini API:', error);
+                        return `Error: An API call error occurred.`;
                     }
-                } catch (error) {
-                    console.error('Error calling Gemini API:', error);
-                    return `Error: An error occurred during the API call. Please check your network connection and API key.`;
                 }
+                return `Error: Max API retry attempts reached.`;
             }
-            
+
+            // Function to handle the primary translation using Gemini API
+            async function translateText(text, targetLang) {
+                const prompt = `Translate the following text into the language with the code '${targetLang}'. Only return the translated text without any extra conversation or formatting. Text to translate: "${text}"`;
+                return await callGeminiApi(prompt);
+            }
+
+            // New feature: Reverse translation to verify accuracy
+            async function getReverseTranslation(translatedText, sourceLang) {
+                const prompt = `Translate the following text back to the original language with the code '${sourceLang}'. Only return the translated text without any extra conversation or formatting. Text to translate: "${translatedText}"`;
+                return await callGeminiApi(prompt);
+            }
+
+            // New feature: Sentiment analysis for tone verification
+            async function analyzeSentiment(text) {
+                const prompt = `Analyze the sentiment of the following text and classify it as "Positive", "Negative", "Neutral", or "Mixed". Only return the classification word. Text to analyze: "${text}"`;
+                const result = await callGeminiApi(prompt);
+                // Clean up the response to get just the sentiment word
+                return result.trim().replace(/["'`.]/g, '');
+            }
+
             // Converts text to speech using the browser's built-in SpeechSynthesis API.
             function speakText(text, languageCode) {
                 if ('speechSynthesis' in window) {
@@ -265,7 +337,7 @@
 
                 // Set initial values
                 sourceLangSelect.value = 'en-US';
-                targetLangSelect.value = 'es-ES';
+                targetLangSelect.value = 'hi-IN';
             }
 
             // Function to show a temporary message.
@@ -288,11 +360,11 @@
                 }, 4000);
             }
 
-            function showLoader(show) {
+            function showLoader(element, show) {
                 if (show) {
-                    loadingSpinner.classList.remove('hidden');
+                    element.classList.remove('hidden');
                 } else {
-                    loadingSpinner.classList.add('hidden');
+                    element.classList.add('hidden');
                 }
             }
 
@@ -322,6 +394,14 @@
                     showMessage('Your browser does not support the Web Speech API. Please use Google Chrome or a modern browser.', 'error');
                     return;
                 }
+                
+                // Reset verification section
+                verificationSection.classList.add('hidden');
+                reverseTranslationDiv.textContent = 'Verification text will appear here...';
+                originalSentimentBadge.textContent = '...';
+                originalSentimentBadge.className = 'sentiment-badge bg-gray-300 text-gray-800';
+                translatedSentimentBadge.textContent = '...';
+                translatedSentimentBadge.className = 'sentiment-badge bg-gray-300 text-gray-800';
 
                 recognition = new webkitSpeechRecognition();
                 recognition.continuous = true;
@@ -356,12 +436,52 @@
 
                     if (finalTranscript.trim() !== '') {
                         lastFinalTranscript += ' ' + finalTranscript;
-                        showLoader(true);
+                        showLoader(loadingSpinner, true);
+                        
+                        const sourceLang = sourceLangSelect.value;
                         const targetLang = targetLangSelect.value;
+
+                        // Primary Translation
                         const translatedText = await translateText(finalTranscript, targetLang);
                         translationDiv.textContent = translatedText;
                         speakText(translatedText, targetLang);
-                        showLoader(false);
+                        
+                        showLoader(loadingSpinner, false);
+                        verificationSection.classList.remove('hidden');
+
+                        // New Feature: Reverse Translation for verification
+                        showLoader(reverseLoader, true);
+                        const reverseTranslatedText = await getReverseTranslation(translatedText, sourceLang);
+                        reverseTranslationDiv.textContent = reverseTranslatedText;
+                        showLoader(reverseLoader, false);
+                        
+                        // New Feature: Sentiment Analysis
+                        showLoader(sentimentLoader, true);
+                        const originalSentiment = await analyzeSentiment(finalTranscript);
+                        const translatedSentiment = await analyzeSentiment(translatedText);
+                        
+                        function updateSentimentBadge(badgeElement, sentiment) {
+                            badgeElement.textContent = sentiment;
+                            badgeElement.classList.remove('bg-gray-300', 'bg-green-100', 'text-green-800', 'bg-red-100', 'text-red-800', 'bg-yellow-100', 'text-yellow-800', 'bg-blue-100', 'text-blue-800');
+                            switch (sentiment.toLowerCase()) {
+                                case 'positive':
+                                    badgeElement.classList.add('bg-green-100', 'text-green-800');
+                                    break;
+                                case 'negative':
+                                    badgeElement.classList.add('bg-red-100', 'text-red-800');
+                                    break;
+                                case 'neutral':
+                                    badgeElement.classList.add('bg-gray-300', 'text-gray-800');
+                                    break;
+                                default:
+                                    badgeElement.classList.add('bg-blue-100', 'text-blue-800'); // for mixed or unknown
+                            }
+                        }
+                        
+                        updateSentimentBadge(originalSentimentBadge, originalSentiment);
+                        updateSentimentBadge(translatedSentimentBadge, translatedSentiment);
+
+                        showLoader(sentimentLoader, false);
                     }
                 };
 
@@ -394,7 +514,7 @@
                 targetLangSelect.disabled = false;
                 swapButton.disabled = false;
                 showMessage('Translation stopped.');
-                showLoader(false);
+                showLoader(loadingSpinner, false);
             }
 
             function swapLanguages() {
